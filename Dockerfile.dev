@@ -1,0 +1,32 @@
+FROM golang:1.24.2-alpine AS development
+
+# Install development tools
+RUN apk add --no-cache git curl make gcc musl-dev
+
+# Install air for hot reloading
+RUN go install github.com/air-verse/air@latest
+
+# Install kubectl for debugging
+RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
+    chmod +x kubectl && \
+    mv kubectl /usr/local/bin/
+
+WORKDIR /app
+
+# Copy go mod files
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Create logs directory
+RUN mkdir -p logs
+
+# Copy air config
+COPY .air.toml .
+
+EXPOSE 8080
+
+# Use air for hot reloading in development
+CMD ["air", "-c", ".air.toml"]
