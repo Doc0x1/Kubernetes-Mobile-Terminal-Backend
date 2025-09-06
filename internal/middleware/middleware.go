@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -62,18 +63,25 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// CORSMiddleware handles Cross-Origin Resource Sharing
+// CORSMiddleware handles Cross-Origin Resource Sharing with production safety
 func CORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin == "" {
-			origin = "*"
+		
+		// Production-safe CORS handling
+		if isAllowedOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		} else {
+			// For development, allow all origins
+			if getEnvironment() == "development" {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			}
+			// In production, deny unknown origins (no CORS headers = browser blocks)
 		}
 		
-		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Max-Age", "3600")
 		
 		// Handle preflight requests
@@ -182,4 +190,47 @@ func GetUserIP(r *http.Request) string {
 func isValidUUID(str string) bool {
 	_, err := uuid.Parse(str)
 	return err == nil
+}
+
+// isAllowedOrigin checks if the origin is allowed for CORS
+func isAllowedOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	
+	// Get allowed origins from environment or use defaults
+	allowedOrigins := getAllowedOrigins()
+	
+	for _, allowed := range allowedOrigins {
+		if origin == allowed {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// getAllowedOrigins returns list of allowed origins for CORS
+func getAllowedOrigins() []string {
+	// Check environment variable for custom origins
+	if origins := os.Getenv("HACKTERM_ALLOWED_ORIGINS"); origins != "" {
+		return strings.Split(origins, ",")
+	}
+	
+	// Default allowed origins for production
+	return []string{
+		"https://hackterm.app",
+		"https://www.hackterm.app",
+		"https://app.hackterm.io",
+		"http://localhost:3000",  // Flutter development
+		"http://localhost:8080",  // Alternative dev port
+	}
+}
+
+// getEnvironment returns the current environment
+func getEnvironment() string {
+	if env := os.Getenv("GO_ENV"); env != "" {
+		return env
+	}
+	return "development"
 }

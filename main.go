@@ -26,8 +26,8 @@ import (
 func main() {
 	logger.Info("🚀 Starting Terminal Backend Server...")
 
-	// Initialize Kubernetes client
-	k8sClient, config, err := initializeK8sClient()
+	// Initialize Kubernetes client with auto-setup fallback
+	k8sClient, config, err := initializeK8sClientWithSetup()
 	if err != nil {
 		logger.Fatal("Failed to initialize Kubernetes client", err)
 	}
@@ -146,38 +146,154 @@ func main() {
 	logger.Info("✅ Server stopped gracefully")
 }
 
+// initializeK8sClientWithSetup creates Kubernetes client with VPS auto-setup fallback
+func initializeK8sClientWithSetup() (*kubernetes.Clientset, *rest.Config, error) {
+	// First try standard initialization
+	clientset, config, err := initializeK8sClient()
+	if err == nil {
+		return clientset, config, nil
+	}
+	
+	logger.Warn("Standard Kubernetes connection failed - checking for VPS auto-setup option")
+	
+	// Check if we're in VPS mode and should attempt auto-setup
+	if shouldAttemptVPSSetup() {
+		vpsSetup := k8s.NewVPSKubernetesSetup()
+		
+		// Prompt user for confirmation (only in interactive mode)
+		if isInteractiveMode() {
+			proceed, promptErr := vpsSetup.PromptUserForSetup()
+			if promptErr != nil {
+				return nil, nil, fmt.Errorf("failed to get user confirmation: %v", promptErr)
+			}
+			if !proceed {
+				return nil, nil, fmt.Errorf("kubernetes setup declined by user")
+			}
+		}
+		
+		// Attempt VPS setup
+		logger.Info("🔧 Attempting automated Kubernetes setup...")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		
+		if setupErr := vpsSetup.SetupKubernetesOnVPS(ctx); setupErr != nil {
+			logger.Error("VPS Kubernetes setup failed", setupErr)
+			return nil, nil, fmt.Errorf("kubernetes setup failed: %v, original error: %v", setupErr, err)
+		}
+		
+		// Retry initialization after setup
+		logger.Info("🔄 Retrying Kubernetes connection after setup...")
+		time.Sleep(5 * time.Second) // Give K8s time to stabilize
+		
+		clientset, config, retryErr := initializeK8sClient()
+		if retryErr != nil {
+			return nil, nil, fmt.Errorf("kubernetes connection still failed after setup: %v", retryErr)
+		}
+		
+		logger.Info("🎉 Kubernetes setup and connection successful!")
+		return clientset, config, nil
+	}
+	
+	return nil, nil, err
+}
+
 // initializeK8sClient creates and tests the Kubernetes client connection
 func initializeK8sClient() (*kubernetes.Clientset, *rest.Config, error) {
-	// Try to load kubeconfig from default location
-	// This will work with Docker Desktop's built-in Kubernetes
-	kubeconfig := clientcmd.NewDefaultClientConfigLoadingRules().GetDefaultFilename()
+	var config *rest.Config
+	var err error
 	
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	// Try in-cluster config first (for containerized deployments)
+	config, err = rest.InClusterConfig()
 	if err != nil {
-		return nil, nil, err
+		// Try multiple kubeconfig locations
+		kubeconfigPaths := []string{
+			"/etc/rancher/k3s/k3s.yaml",  // K3s default location
+			clientcmd.NewDefaultClientConfigLoadingRules().GetDefaultFilename(), // ~/.kube/config
+			"/root/.kube/config", // Root user config
+		}
+		
+		var configErr error
+		for _, path := range kubeconfigPaths {
+			if _, statErr := os.Stat(path); statErr == nil {
+				config, configErr = clientcmd.BuildConfigFromFlags("", path)
+				if configErr == nil {
+					logger.Info(fmt.Sprintf("Using kubeconfig from: %s", path))
+					break
+				}
+			}
+		}
+		
+		if config == nil {
+			return nil, nil, fmt.Errorf("failed to load kubernetes config from any location: %v", configErr)
+		}
 	}
+
+	// Set production-ready timeouts
+	config.Timeout = 30 * time.Second
+	config.QPS = 50
+	config.Burst = 100
 
 	// Create Kubernetes client
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("failed to create kubernetes client: %v", err)
 	}
 
 	// Test the connection by listing namespaces
 	_, err = k8s.TestConnection(clientset)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("kubernetes connection test failed: %v", err)
 	}
 
 	return clientset, config, nil
 }
 
+// shouldAttemptVPSSetup determines if we should attempt VPS setup
+func shouldAttemptVPSSetup() bool {
+	// Check environment variable
+	if os.Getenv("HACKTERM_AUTO_SETUP") == "true" {
+		return true
+	}
+	
+	// Check if we're likely on a VPS (production environment)
+	env := getEnvironment()
+	return env == "production"
+}
+
+// isInteractiveMode checks if we can interact with user
+func isInteractiveMode() bool {
+	// Don't prompt in non-interactive environments
+	if os.Getenv("HACKTERM_NON_INTERACTIVE") == "true" {
+		return false
+	}
+	
+	// Check if we have a TTY
+	stat, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	
+	return (stat.Mode() & os.ModeCharDevice) != 0
+}
+
 // Configuration helper functions
 func getServerAddr() string {
+	// Check for full server address first (e.g. ":10128" or "0.0.0.0:10128")
 	if addr := os.Getenv("SERVER_ADDR"); addr != "" {
 		return addr
 	}
-	return ":8080"
+	
+	// Check for just port number (for backward compatibility)
+	if port := os.Getenv("PORT"); port != "" {
+		return ":" + port
+	}
+	
+	// Default based on environment
+	env := getEnvironment()
+	if env == "production" {
+		return ":10128" // Production VPS port
+	}
+	return ":8080" // Development port
 }
 
 func getEnvironment() string {

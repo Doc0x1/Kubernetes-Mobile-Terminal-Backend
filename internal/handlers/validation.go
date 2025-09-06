@@ -37,7 +37,7 @@ func (th *TerminalHandler) validateStartTerminalRequest(req *StartTerminalReques
 
 	// Validate namespace
 	if req.Namespace == "" {
-		req.Namespace = "default" // Default namespace
+		req.Namespace = "hackterm" // HackTerm dedicated namespace
 	}
 	
 	if !isValidK8sName(req.Namespace) {

@@ -79,9 +79,6 @@ func (pm *SimplePodManager) CreateSimplePod(ctx context.Context, spec SimplePodS
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 
-			// Use priority class for preemption behavior
-			PriorityClassName: "hackterm-terminal-priority",
-
 			// Security context - handle both custom and stock images
 			SecurityContext: getSecurityContextForImage(image),
 

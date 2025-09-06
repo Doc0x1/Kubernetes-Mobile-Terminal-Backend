@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,7 +99,9 @@ func NewTerminalHandler(k8sClient kubernetes.Interface, config *rest.Config) *Te
 		sessionMetrics: make(map[string]*SessionMetrics),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
-				return true // Allow all origins for development
+				// Production-safe WebSocket origin checking
+				origin := r.Header.Get("Origin")
+				return isAllowedWebSocketOrigin(origin)
 			},
 		},
 	}
@@ -350,4 +354,49 @@ func (th *TerminalHandler) TerminalWebSocket(w http.ResponseWriter, r *http.Requ
 
 	// Delegate to the bridge handler
 	bridge.HandleWS(w, r)
+}
+
+// isAllowedWebSocketOrigin checks if origin is allowed for WebSocket connections
+func isAllowedWebSocketOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	
+	// In development mode, allow all origins
+	if getEnvironment() == "development" {
+		return true
+	}
+	
+	// In production, check against allowed origins
+	allowedOrigins := getAllowedWebSocketOrigins()
+	for _, allowed := range allowedOrigins {
+		if origin == allowed {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// getAllowedWebSocketOrigins returns WebSocket allowed origins
+func getAllowedWebSocketOrigins() []string {
+	if origins := os.Getenv("HACKTERM_WS_ALLOWED_ORIGINS"); origins != "" {
+		return strings.Split(origins, ",")
+	}
+	
+	return []string{
+		"https://hackterm.app",
+		"https://www.hackterm.app", 
+		"https://app.hackterm.io",
+		"http://localhost:3000",
+		"http://localhost:8080",
+	}
+}
+
+// getEnvironment returns current environment
+func getEnvironment() string {
+	if env := os.Getenv("GO_ENV"); env != "" {
+		return env
+	}
+	return "development"
 }
